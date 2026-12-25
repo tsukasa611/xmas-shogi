@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Xマス将棋</title>
+<meta name="claude:search" content="ブラウザで遊べる将棋。CPU対戦、2人対戦、部屋番号を使うネット対戦を選び、駒をタップして指します。木の盤と駒台の和風デザインのボードゲームです。">
+<style>
+:root{--bg:#e8ece6;--ink:#1d2a24;--board:#dcb56c;--line:#5a4220;--koma:#f3dca4;--hi:#4c9a78;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0);color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#17211d;--ink:#e6ece7;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#17211d;--ink:#e6ece7;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Hiragino Mincho ProN","Yu Mincho",serif;text-align:center}
+main{width:min(96vw,500px,calc(100vh - 230px));min-width:300px;margin:auto;padding:8px 0}
+#bd{display:grid;grid-template-columns:repeat(9,1fr);background:var(--board);border:4px solid var(--line)}
+button{font:inherit;cursor:pointer}
+.c{aspect-ratio:1;padding:0;border:.5px solid var(--line);background:none;display:grid;place-items:center}
+.c.sel{background:#f6ef9a}.c.to{background:var(--hi)}.c.last{box-shadow:inset 0 0 0 3px #b5462f}
+.k{display:grid;place-items:center;width:84%;height:92%;background:var(--koma);color:#1b1208;clip-path:polygon(50% 0,87% 17%,100% 100%,0 100%,13% 17%);font-size:clamp(17px,min(6vw,3.4vh),30px);padding-top:8%;box-sizing:border-box}
+.g{transform:rotate(180deg)}.p{color:#b0261a}
+.hand{min-height:46px;display:flex;gap:6px;justify-content:center;align-items:center;flex-wrap:wrap}
+.hand button{background:var(--koma);color:#1b1208;border:1px solid var(--line);border-radius:4px;padding:6px 8px;font-size:18px}
+.hand button.sel{outline:3px solid var(--hi)}
+.bar button{margin:4px;padding:8px 12px;background:none;color:inherit;border:1px solid currentColor;border-radius:4px}
+#msg{margin:6px;font-size:18px}
+.c{position:relative}.c.x::after{content:'✕';position:absolute;color:#c4161c;font-size:26px;font-weight:bold;opacity:.8;pointer-events:none}
+#cv{position:fixed;inset:0;background:#14452f;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:20px;font-size:20px;z-index:5}#cv[hidden]{display:none}
+#cv button,#ok{padding:10px 24px;font-size:18px}
+dialog{border:0;border-radius:8px;font:inherit}dialog button{margin:6px;padding:10px 24px}
+</style></head><body><main>
+<p id="msg" aria-live="polite"></p>
+<div class="hand" id="h1"></div><div id="bd"></div><div class="hand" id="h0"></div>
+<div class="bar"><button id="cpu">CPUと対局</button><button id="pvp">2人で対局</button><label><input type="checkbox" id="xm" checked>🎄クリスマス将棋</label></div>
+<div class="bar"><button id="mk">ネット：部屋を作る</button><input id="rc" inputmode="numeric" maxlength="4" placeholder="部屋番号" size="6" style="font:inherit;padding:8px"><button id="jn">部屋に入る</button></div>
+<button id="ok" hidden>この5か所に決定</button>
+<div id="cv" hidden><p id="cvt"></p><button id="cvb">OK</button></div>
+</main>
+<dialog id="dlg"><p>成りますか？</p><button id="y">成る</button><button id="n">成らない</button></dialog>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const N={FU:'歩と',KY:'香杏',KE:'桂圭',GI:'銀全',KI:'金',KA:'角馬',HI:'飛龍',OU:'玉'},V={FU:1,KY:3,KE:4,GI:5,KI:6,KA:8,HI:10,OU:999};
+const G=[[0,-1],[-1,-1],[1,-1],[-1,0],[1,0],[0,1]],D=[[-1,-1],[1,-1],[-1,1],[1,1]],O=[[0,-1],[0,1],[-1,0],[1,0]];
+let db=null,net=false,code="",me=0,used=[],unsub=[],ready=[false,false],marks,phase=null,over='',note='',xmas=true,vsCpu=true,S,sel=null,busy=false,last=-1,gen=0;
+function init(){const b=Array(81).fill(null),back='KY KE GI KI OU KI GI KE KY'.split(' ');
+const put=(x,y,t,o)=>b[y*9+x]={t,o,p:0};
+for(let x=0;x<9;x++){put(x,0,back[x],1);put(x,8,back[x],0);put(x,2,'FU',1);put(x,6,'FU',0)}
+put(1,7,'KA',0);put(7,7,'HI',0);put(7,1,'KA',1);put(1,1,'HI',1);
+S={b,h:[{},{}],turn:0};sel=null;last=-1;busy=false;gen++;marks=[new Set,new Set];over=note='';used=[];ready=[false,false];xmas=xm.checked;phase=xmas?0:null;cv.hidden=true;draw();
+if(xmas&&!vsCpu)cover('先手が罠を5か所置きます。後手は画面を見ないでください。')}
+function cover(t,f){cvt.textContent=t;cv.hidden=false;cvb.onclick=()=>{cv.hidden=true;f&&f()}}
+const name=o=>o?'後手':'先手';
+function decide(){if(net){db.doc('rooms/'+code+'-m'+me).set({m:[...marks[me]]}).then(()=>{phase=null;draw()},fail);return}
+if(phase==0&&!vsCpu){phase=1;draw();cover('後手に渡してください。後手が罠を置きます。先手は見ないでください。');return}
+if(vsCpu)while(marks[1].size<5)marks[1].add(27+(Math.random()*27|0));
+phase=null;draw();if(!vsCpu)cover('準備完了です。先手に渡して対局を始めてください。')}
+function targets(s,i){const q=s.b[i],x=i%9,y=i/9|0,f=q.o?-1:1,r=[];
+const go=(d,slide)=>{for(const[dx,dy]of d){let a=x,c=y;do{a+=dx;c+=dy*f;if(a<0||a>8||c<0||c>8)break;const z=s.b[c*9+a];if(z&&z.o==q.o)break;r.push(c*9+a);if(z)break}while(slide)}};
+const t=q.t;
+if(t=='KA'){go(D,1);if(q.p)go(O)}else if(t=='HI'){go(O,1);if(q.p)go(D)}
+else if(t=='OU')go([...O,...D]);else if(t=='KI'||q.p)go(G);
+else if(t=='FU')go([[0,-1]]);else if(t=='KY')go([[0,-1]],1);else if(t=='KE')go([[-1,-2],[1,-2]]);else go([[0,-1],...D]);
+return r}
+const rank=(i,o)=>o?8-(i/9|0):i/9|0;
+const dead=(t,i,o)=>(t=='FU'||t=='KY')&&rank(i,o)<1||t=='KE'&&rank(i,o)<2;
+function apply(s,m){const n={b:s.b.slice(),h:[{...s.h[0]},{...s.h[1]}],turn:1-s.turn},o=s.turn;
+if(m.d){n.b[m.to]={t:m.d,o,p:0};n.h[o][m.d]--}
+else{const q=s.b[m.f],c=s.b[m.to];if(c)n.h[o][c.t]=(n.h[o][c.t]||0)+1;n.b[m.to]={t:q.t,o,p:q.p||m.pr?1:0};n.b[m.f]=null}
+return n}
+function check(s,o){const k=s.b.findIndex(q=>q&&q.o==o&&q.t=='OU');return k<0||s.b.some((q,i)=>q&&q.o!=o&&targets(s,i).includes(k))}
+function pseudo(s){const o=s.turn,r=[];
+s.b.forEach((q,i)=>{if(q&&q.o==o)for(const to of targets(s,i)){const can=!q.p&&q.t!='KI'&&q.t!='OU'&&(rank(i,o)<3||rank(to,o)<3);
+if(can)r.push({f:i,to,pr:1});if(!dead(q.t,to,o)||q.p)r.push({f:i,to})}});
+for(const d in s.h[o])if(s.h[o][d])for(let to=0;to<81;to++){if(s.b[to]||dead(d,to,o))continue;
+if(d=='FU'&&s.b.some((q,i)=>q&&q.o==o&&q.t=='FU'&&!q.p&&i%9==to%9))continue;r.push({d,to})}
+return r}
+function legal(s){return pseudo(s).filter(m=>{const n=apply(s,m);if(check(n,s.turn))return false;
+return !(m.d=='FU'&&check(n,n.turn)&&!legal(n).length)})}
+function score(s,o){let v=0;s.b.forEach(q=>{if(q)v+=(q.o==o?1:-1)*(V[q.t]+(q.p?(q.t=='KA'||q.t=='HI'?3:4):0))});
+for(const p of[0,1])for(const t in s.h[p])v+=(p==o?1.1:-1.1)*V[t]*s.h[p][t];return v}
+function think(){const o=S.turn;let best,bv=-1e9;
+for(const m of legal(S)){const n=apply(S,m);let w=1e9;
+for(const r of pseudo(n)){w=Math.min(w,score(apply(n,r),o));if(w<=bv-1)break}
+if(check(n,n.turn)){w+=.3;if(!legal(n).length)w=1e8}
+if(!m.d)w+=(o?1:-1)*((m.to/9|0)-(m.f/9|0))*.05;
+w+=Math.random()*.3;if(w>bv){bv=w;best=m}}
+return best}
+function play(m){const o=S.turn;S=apply(S,m);last=m.to;sel=null;if(!vsCpu||o==0)note='';
+if(marks[1-o].delete(m.to)){used.push((1-o)*100+m.to);const q=S.b[m.to];S.b[m.to]=null;
+if(q.t=='OU')over=`🎄王が罠にかかりました。${name(1-o)}の勝ち`;
+else{S.h[1-o][q.t]=(S.h[1-o][q.t]||0)+1;note+=`🎄罠！${name(o)}の${N[q.t][0]}が${name(1-o)}の持ち駒に。`}}
+if(!over&&check(S,o))over=`${name(o)}の王が取られる形になりました。${name(1-o)}の勝ち`;
+draw();if(net)push();if(vsCpu&&!over&&S.turn==1&&legal(S).length){busy=true;const g=gen;setTimeout(()=>{if(g!=gen)return;busy=false;play(think())},300)}}
+const waiting=()=>net&&xmas&&!(ready[0]&&ready[1]);
+const locked=()=>net&&phase==null&&(S.turn!=me||waiting());
+function tap(i){if(busy||over||locked())return;
+if(phase!=null){const s=marks[phase];if(i>=27&&i<54&&!s.delete(i)&&s.size<5)s.add(i);draw();return}
+const ms=sel?legal(S).filter(m=>m.to==i&&(sel.d?m.d==sel.d:m.f===sel.f)):[];
+if(ms.length>1){dlg.showModal();y.onclick=()=>{dlg.close();play(ms.find(m=>m.pr))};n.onclick=()=>{dlg.close();play(ms.find(m=>!m.pr))};return}
+if(ms.length)return play(ms[0]);
+const q=S.b[i];sel=q&&q.o==S.turn?{f:i}:null;draw()}
+function draw(){const L=legal(S),to=sel?L.filter(m=>sel.d?m.d==sel.d:m.f===sel.f).map(m=>m.to):[];
+const v=net?me:0;bd.before(window['h'+(1-v)]);bd.after(window['h'+v]);bd.innerHTML='';S.b.forEach((q,i)=>{const c=document.createElement('button');
+c.style.order=v?80-i:i;c.className='c'+(sel&&sel.f===i?' sel':'')+(to.includes(i)?' to':'')+(i==last?' last':'')+((phase!=null?marks[phase].has(i):(net?marks[me].has(i):vsCpu&&marks[0].has(i)))?' x':'');
+if(q){const ch=q.t=='OU'&&!q.o?'王':N[q.t][q.p];c.innerHTML=`<span class="k${q.o!=v?' g':''}${q.p?' p':''}">${ch}</span>`;c.ariaLabel=(q.o?'後手':'先手')+ch}
+c.onclick=()=>tap(i);bd.append(c)});
+for(const o of[0,1]){const e=window['h'+o];e.textContent=(o?'後手':'先手')+'の持ち駒';
+for(const t of['HI','KA','KI','GI','KE','KY','FU'])if(S.h[o][t]){const b=document.createElement('button');b.textContent=N[t][0]+(S.h[o][t]>1?S.h[o][t]:'');
+if(sel&&sel.d==t&&S.turn==o)b.className='sel';b.onclick=()=>{if(!busy&&!over&&!locked()&&phase==null&&S.turn==o){sel={d:t};draw()}};e.append(b)}}
+const side=name(S.turn);ok.hidden=phase==null;ok.disabled=phase!=null&&marks[phase].size!=5;
+if(phase!=null){msg.textContent=`${name(phase)}：中央3段に罠を置く（${marks[phase].size}/5）`;return}
+if(over){msg.textContent=(net?`部屋${code}・あなたは${name(me)}　`:'')+note+over;return}
+if(net&&waiting()){msg.textContent=`部屋番号 ${code}：相手の準備を待っています`;return}
+msg.textContent=note+!L.length?`詰みです。${S.turn?'先手':'後手'}の勝ち`:(vsCpu&&S.turn?'CPUが考えています':side+'の番です')+(check(S,S.turn)?'（王手）':'')}
+cpu.onclick=()=>{leave();vsCpu=true;init()};pvp.onclick=()=>{leave();vsCpu=false;init()};
+let peer=null,conn=null,store={},subs={};
+const snap=p=>({exists:!!store[p],data:()=>store[p]});
+const recv=(p,v)=>{store[p]=v;(subs[p]||[]).forEach(f=>f(snap(p)))};
+db={doc:p=>({set:async v=>{recv(p,v);if(conn?.open)conn.send([p,v])},onSnapshot:f=>{(subs[p]=subs[p]||[]).push(f);f(snap(p));return()=>{}}})};
+function leave(){unsub.forEach(f=>f());unsub=[];net=false;peer?.destroy();peer=conn=null;store={};subs={}}
+const fail=()=>{msg.textContent='通信できませんでした。部屋番号とネット接続を確認して、部屋を作り直してください'};
+const push=()=>db.doc('rooms/'+code).set({x:xmas,s:JSON.stringify({S,last,over,note,used})}).catch(fail);
+const prune=()=>used.forEach(u=>marks[u/100|0].delete(u%100));
+function join(host){if(!window.Peer){msg.textContent='ネット対戦の部品を読み込めませんでした';return}
+const c=host?String(1000+Math.random()*9000|0):rc.value.trim();
+if(!/^\d{4}$/.test(c)){msg.textContent='4桁の部屋番号を入れてください';return}
+leave();busy=true;msg.textContent=host?`部屋番号 ${c}：相手の接続を待っています`:'接続しています…';
+const id='xmasu-shogi-',path='rooms/'+c;let started=false;
+const begin=x=>{started=true;vsCpu=false;init();net=true;code=c;me=host?0:1;xmas=x;phase=x?me:null;cv.hidden=true;
+db.doc(path).onSnapshot(s=>{if(!s.exists)return;({S,last,over,note,used}=JSON.parse(s.data().s));prune();sel=null;draw()});
+for(const k of[0,1])db.doc(path+'-m'+k).onSnapshot(s=>{if(!s.exists)return;marks[k]=new Set(s.data().m);ready[k]=true;if(k==me)phase=null;prune();draw()});
+draw()};
+const wire=k=>{conn=k;k.on('open',()=>{if(host){begin(xm.checked);push()}});
+k.on('data',([p,v])=>{recv(p,v);if(!host&&!started&&p==path)begin(v.x)});k.on('close',()=>{msg.textContent='相手との接続が切れました'})};
+peer=host?new Peer(id+c):new Peer();peer.on('error',fail);
+if(host)peer.on('connection',k=>{if(conn)k.close();else wire(k)});else peer.on('open',()=>wire(peer.connect(id+c,{reliable:true})))}
+mk.onclick=()=>join(true);jn.onclick=()=>join(false);ok.onclick=decide;
+init();
+</script></body></html>
